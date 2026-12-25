@@ -11,4 +11,223 @@ jobs:
         with: { gradle-version: 9.2.1 }
       - run: gradle build
       - uses: actions/upload-artifact@v4
-        with: { name: OpralVisuals, path: build/libs/*.jar }
+        with: { name: OpralVisuals, path: build/libs/*.jar }package opral.visuals;
+
+import net.minecraft.client.gui.Click;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.text.Text;
+import java.util.*;
+
+public class ClickGui extends Screen {
+    private static final int[] COLORS = {0x8B5CF6, 0x3B82F6, 0x22D3EE, 0x22C55E, 0xFACC15, 0xEF4444, 0xEC4899, 0xFFFFFF};
+    private static Module.Cat selected = Module.Cat.Combat;
+
+    private final Map<Object, Float> anims = new HashMap<>();
+    private long last = System.nanoTime();
+    private float open, k, tabY = -1;
+    private boolean editHud;
+    private Module drag;
+    private double dx, dy;
+    private int px, py, pw, ph;
+
+    public ClickGui() { super(Text.literal("OpralVisuals")); }
+
+    @Override
+    protected void init() {
+        pw = Math.min(420, width - 16);
+        ph = Math.min(230, height - 16);
+        px = (width - pw) / 2;
+        py = (height - ph) / 2;
+    }
+
+    private float anim(Object key, boolean on) {
+        float v = anims.getOrDefault(key, 0f);
+        v += ((on ? 1 : 0) - v) * k;
+        anims.put(key, v);
+        return v;
+    }
+
+    private static int mix(int a, int b, float t) {
+        int r = (int) ((a >> 16 & 255) + ((b >> 16 & 255) - (a >> 16 & 255)) * t);
+        int g = (int) ((a >> 8 & 255) + ((b >> 8 & 255) - (a >> 8 & 255)) * t);
+        int bl = (int) ((a & 255) + ((b & 255) - (a & 255)) * t);
+        return r << 16 | g << 8 | bl;
+    }
+
+    private int argb(int rgb, float alpha) { return (int) (alpha * open * 255) << 24 | rgb; }
+
+    private static void smooth(DrawContext c, int x, int y, int w, int h, int r, int color) {
+        r = Math.min(r, Math.min(w, h) / 2);
+        for (int i = 0; i < r; i++) {
+            double d = r - i - 0.5;
+            int in = (int) Math.round(r - Math.sqrt(r * r - d * d));
+            c.fill(x + in, y + i, x + w - in, y + i + 1, color);
+            c.fill(x + in, y + h - 1 - i, x + w - in, y + h - i, color);
+        }
+        c.fill(x, y + r, x + w, y + h - r, color);
+    }
+
+    private void str(DrawContext c, String s, int x, int y, int rgb) {
+        c.drawTextWithShadow(textRenderer, s, x, y, argb(rgb, 1f));
+    }
+
+    private List<Module> shown() {
+        return OpralVisuals.MODULES.stream().filter(m -> m.cat == selected).toList();
+    }
+
+    private int[] card(int i) {
+        int w = (pw - 114) / 2;
+        return new int[]{px + 100 + (i % 2) * (w + 6), py + 40 + (i / 2) * 52, w, 46};
+    }
+
+    private static boolean in(double mx, double my, int x, int y, int w, int h) {
+        return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    @Override
+    public void renderBackground(DrawContext c, int mx, int my, float delta) {
+        c.fill(0, 0, width, height, argb(0x05050A, editHud ? 0.25f : 0.6f));
+    }
+
+    @Override
+    public void render(DrawContext c, int mx, int my, float delta) {
+        long now = System.nanoTime();
+        float dt = Math.min(0.05f, (now - last) / 1e9f);
+        last = now;
+        k = 1f - (float) Math.exp(-dt * 14);
+        open += (1 - open) * k;
+        super.render(c, mx, my, delta);
+
+        float wave = (float) (Math.sin(System.currentTimeMillis() / 900.0) + 1) / 2;
+        int accent = mix(0x8B5CF6, 0x3B82F6, wave);
+        int accent2 = mix(0xEC4899, 0x22D3EE, wave);
+
+        if (editHud) {
+            smooth(c, width / 2 - 60, height - 34, 120, 22, 8, argb(accent, 0.95f));
+            c.drawCenteredTextWithShadow(textRenderer, "Готово", width / 2, height - 27, argb(0xFFFFFF, 1f));
+            c.drawCenteredTextWithShadow(textRenderer, "Тащите элементы · колесо меняет размер",
+                    width / 2, height - 48, argb(0xCCCCCC, 1f));
+            return;
+        }
+
+        var stack = c.getMatrices();
+        stack.pushMatrix();
+        float s = 0.9f + 0.1f * open;
+        stack.translate(width / 2f, height / 2f);
+        stack.scale(s, s);
+        stack.translate(-width / 2f, -height / 2f);
+
+        // свечение вокруг окна
+        for (int i = 8; i > 0; i--)
+            smooth(c, px - i, py - i, pw + i * 2, ph + i * 2, 10 + i, argb(accent, 0.035f));
+        smooth(c, px, py, pw, ph, 10, argb(0x0D0D14, 0.97f));
+        smooth(c, px + 5, py + 5, 88, ph - 10, 8, argb(0x14141F, 1f));
+
+        str(c, "Opral", px + 16, py + 14, accent);
+        str(c, "Visuals", px + 16 + textRenderer.getWidth("Opral"), py + 14, 0xFFFFFF);
+
+        // боковая панель
+        float targetY = py + 34 + selected.ordinal() * 24;
+        tabY = tabY < 0 ? targetY : tabY + (targetY - tabY) * k;
+        smooth(c, px + 10, (int) tabY, 78, 20, 6, argb(accent, 0.9f));
+        for (Module.Cat cat : Module.Cat.values()) {
+            int y = py + 34 + cat.ordinal() * 24;
+            float hover = anim(cat, in(mx, my, px + 10, y, 78, 20));
+            str(c, cat.name(), px + 18 + (int) (hover * 4), y + 6, cat == selected ? 0xFFFFFF : mix(0x8A8A9E, 0xFFFFFF, hover));
+        }
+        smooth(c, px + 10, py + ph - 28, 78, 18, 6, argb(0x232334, 1f));
+        str(c, "Двигать HUD", px + 15, py + ph - 23, 0xDDDDEE);
+
+        str(c, selected.name(), px + 102, py + 14, 0xFFFFFF);
+        for (int x = 0; x < pw - 114; x += 4)
+            c.fill(px + 100 + x, py + 29, px + 100 + Math.min(x + 4, pw - 114), py + 31,
+                    argb(mix(accent, accent2, x / (float) (pw - 114)), 1f));
+
+        // карточки функций
+        List<Module> list = shown();
+        for (int i = 0; i < list.size(); i++) {
+            Module m = list.get(i);
+            int[] r = card(i);
+            float hover = anim(m.name, in(mx, my, r[0], r[1], r[2], r[3]));
+            float on = anim(m, m.on);
+            int y = r[1] - (int) Math.round(hover * 2);
+            smooth(c, r[0] - 1, y - 1, r[2] + 2, r[3] + 2, 8, argb(m.color, 0.15f + on * 0.5f));
+            smooth(c, r[0], y, r[2], r[3], 7, argb(mix(0x161622, 0x222234, hover), 1f));
+            str(c, textRenderer.trimToWidth(m.name, r[2] - 14), r[0] + 8, y + 8, mix(0x9A9AAE, 0xFFFFFF, on));
+            smooth(c, r[0] + 8, y + 27, 10, 10, 5, argb(m.color, 1f));
+            str(c, Math.round(m.alpha * 100) + "%", r[0] + 23, y + 28, 0x77778C);
+            int tx = r[0] + r[2] - 32;
+            smooth(c, tx, y + 26, 24, 12, 6, argb(mix(0x33334A, m.color, on), 1f));
+            int knob = tx + 2 + Math.round(on * 12);
+            smooth(c, knob, y + 28, 8, 8, 4, argb(m.color == 0xFFFFFF ? mix(0xFFFFFF, 0x222234, on) : 0xFFFFFF, 1f));
+        }
+        str(c, "ЛКМ вкл · ПКМ цвет · колесо: прозрачность", px + 102, py + ph - 16, 0x66667A);
+        stack.popMatrix();
+    }
+
+    private Module hudAt(double mx, double my) {
+        for (Module m : OpralVisuals.MODULES)
+            if (m.on && m.hud && mx >= m.x && mx <= m.x + m.w * m.scale && my >= m.y && my <= m.y + m.h * m.scale) return m;
+        return null;
+    }
+
+    private Module cardAt(double mx, double my) {
+        List<Module> list = shown();
+        for (int i = 0; i < list.size(); i++) {
+            int[] r = card(i);
+            if (in(mx, my, r[0], r[1], r[2], r[3])) return list.get(i);
+        }
+        return null;
+    }
+
+    @Override
+    public boolean mouseClicked(Click click, boolean doubled) {
+        double mx = click.x(), my = click.y();
+        if (editHud) {
+            if (in(mx, my, width / 2 - 60, height - 34, 120, 22)) editHud = false;
+        } else if (in(mx, my, px, py, pw, ph)) {
+            for (Module.Cat cat : Module.Cat.values())
+                if (in(mx, my, px + 10, py + 34 + cat.ordinal() * 24, 78, 20)) selected = cat;
+            if (in(mx, my, px + 10, py + ph - 28, 78, 18)) editHud = true;
+            Module m = cardAt(mx, my);
+            if (m != null && click.button() == 0) m.on = !m.on;
+            else if (m != null) {
+                int i = 0;
+                while (i < COLORS.length - 1 && COLORS[i] != m.color) i++;
+                m.color = COLORS[(i + 1) % COLORS.length];
+            }
+            return true;
+        }
+        drag = hudAt(mx, my);
+        if (drag != null) { dx = mx - drag.x; dy = my - drag.y; }
+        return true;
+    }
+
+    @Override
+    public boolean mouseDragged(Click click, double ox, double oy) {
+        if (drag != null) {
+            drag.x = (int) Math.max(0, Math.min(width - drag.w * drag.scale, click.x() - dx));
+            drag.y = (int) Math.max(0, Math.min(height - drag.h * drag.scale, click.y() - dy));
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(Click click) { drag = null; return true; }
+
+    @Override
+    public boolean mouseScrolled(double mx, double my, double h, double v) {
+        float step = (float) Math.signum(v) * 0.1f;
+        Module m = editHud ? null : cardAt(mx, my);
+        if (m != null) m.alpha = Math.max(0.1f, Math.min(1f, m.alpha + step));
+        else if ((m = hudAt(mx, my)) != null) m.scale = Math.max(0.5f, Math.min(2f, m.scale + step));
+        return true;
+    }
+
+    @Override
+    public void removed() { OpralVisuals.save(); }
+
+    @Override
+    public boolean shouldPause() { return false; }
+}
